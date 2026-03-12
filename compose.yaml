@@ -1,0 +1,176 @@
+version: "1"
+name: lean-automation-modern-data-historian-full-stack
+
+services:
+
+  # =========================================================
+  # DATASOURCES / EDGE LAYER
+  # =========================================================
+  lean-automation-datasources-mqtt:
+    image: eclipse-mosquitto:latest
+    container_name: mqtt
+    restart: always
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    networks: [opcua-network]
+    volumes:
+      - ./simulator/mosquitto.conf:/mosquitto/config/mosquitto.conf
+
+  lean-automation-datasources-opcua:
+    build: ./datasource
+    container_name: opcua
+    command: ["npm", "start"]
+    ports:
+      - "26543:26543"
+
+  lean-automation-datasources-opcplc:
+    image: mcr.microsoft.com/iotedge/opc-plc:latest
+    hostname: opcplc
+    command:
+      - "--pn=50000"
+      - "--autoaccept"
+      - "--trustowncert"
+      - "--unsecuretransport"
+    ports:
+      - "50000:50000"
+      - "8081:8080"
+    volumes:
+      - opcua-store:/app/pki
+    networks: [opcua-network]
+    restart: unless-stopped
+
+  # =========================================================
+  # INGESTION LAYER
+  # =========================================================
+  lean-automation-ingestion-telegraf:
+    image: telegraf
+    restart: always
+    volumes:
+      - ./telegraf.conf:/etc/telegraf/telegraf.conf:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - lean-automation-datasources-mqtt
+      - lean-automation-storage-influxdb
+    networks: [opcua-network]
+
+  lean-automation-ingestion-telegraf-opcua:
+    image: telegraf
+    volumes:
+      - ./telegraf/telegraf.conf:/etc/telegraf/telegraf.conf
+    networks: [opcua-network]
+
+  lean-automation-ingestion-telegraf-anon:
+    image: telegraf
+    volumes:
+      - ./telegraf/telegraf-anon.conf:/etc/telegraf/telegraf.conf
+    networks: [opcua-network]
+
+  # =========================================================
+  # STORAGE LAYER
+  # =========================================================
+  lean-automation-storage-influxdb:
+    image: influxdb
+    restart: always
+    ports: ["8086:8086"]
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+      - influxdb-config:/etc/influxdb2
+    networks: [opcua-network]
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=user
+      - DOCKER_INFLUXDB_INIT_PASSWORD=password1234
+      - DOCKER_INFLUXDB_INIT_ORG=some_org
+      - DOCKER_INFLUXDB_INIT_BUCKET=some_data
+
+  lean-automation-storage-mongodb:
+    image: mongo:3.5
+    volumes:
+      - mongodb-data:/data/db
+
+  lean-automation-storage-minio:
+    image: minio/minio
+    volumes:
+      - minio-data:/data
+      - minio-config:/root/.minio
+    command: ["server", "/data"]
+    ports: ["9000:9000"]
+
+  # =========================================================
+  # MESSAGING & STREAMING LAYER
+  # =========================================================
+  lean-automation-messaging-rabbitmq:
+    image: ibagroup/iot-data-simulator-rabbitmq
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+
+  lean-automation-messaging-zookeeper:
+    image: confluentinc/cp-zookeeper:7.1.1
+    ports: ["2181:2181"]
+    networks: [opcua-network]
+
+  lean-automation-messaging-kafka:
+    image: confluentinc/cp-kafka:7.1.1
+    depends_on:
+      - lean-automation-messaging-zookeeper
+    ports:
+      - "9092:9092"
+    networks: [opcua-network]
+
+  lean-automation-messaging-schema-registry:
+    image: confluentinc/cp-schema-registry:7.1.1
+    depends_on:
+      - lean-automation-messaging-kafka
+    ports: ["8084:8081"]
+    networks: [opcua-network]
+
+  lean-automation-messaging-kafka-connect:
+    image: confluentinc/cp-kafka-connect-base:7.1.1
+    depends_on:
+      - lean-automation-messaging-kafka
+    ports: ["8083:8083"]
+    networks: [opcua-network]
+
+  lean-automation-messaging-kafka-ui:
+    image: provectuslabs/kafka-ui
+    ports: ["8080:8080"]
+    networks: [opcua-network]
+
+  # =========================================================
+  # CORE / BUSINESS SERVICES
+  # =========================================================
+  lean-automation-core-data-sender:
+    image: ibagroup/iot-data-simulator-sender
+    depends_on:
+      - lean-automation-messaging-rabbitmq
+
+  lean-automation-core-services:
+    image: ibagroup/iot-data-simulator-services
+    depends_on:
+      - lean-automation-storage-mongodb
+      - lean-automation-storage-minio
+      - lean-automation-messaging-rabbitmq
+      - lean-automation-core-data-sender
+
+  # =========================================================
+  # UI LAYER
+  # =========================================================
+  lean-automation-ui-web:
+    image: ibagroup/iot-data-simulator-ui
+    depends_on:
+      - lean-automation-core-services
+    ports: ["8090:8090"]
+
+networks:
+  opcua-network:
+    driver: bridge
+
+volumes:
+  influxdb-data:
+  influxdb-config:
+  mongodb-data:
+  minio-data:
+  minio-config:
+  rabbitmq-data:
+  opcua-store:

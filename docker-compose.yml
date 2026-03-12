@@ -1,0 +1,306 @@
+version: "3"
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:latest
+    container_name: mosquitto
+    restart: always
+    ports:
+      - "1884:1884"
+      - "9001:9001"
+    networks:
+      - iot
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf
+
+  nodered:
+      build:
+        context: ./docker/nodered
+      environment:
+        # - TZ=${TZ}
+        - "ACCEPT_EULA=Y"
+        - "MSSQL_SA_PASSWORD=P@ssw0rd"
+        - "MSSQL_PID=Express"
+      ports:
+        - 1881:1881
+      networks:
+        - iot
+  influxdb:
+    image: intigration/influxdb:2.7
+    container_name: influxdb
+    restart: always
+    ports:
+      - "8086:8086"
+    networks:
+      - iot
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+      - influxdb-config:/etc/influxdb2
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=user
+      - DOCKER_INFLUXDB_INIT_PASSWORD=password1234
+      - DOCKER_INFLUXDB_INIT_ORG=some_org
+      - DOCKER_INFLUXDB_INIT_BUCKET=some_data
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=4eYvsu8wZCJ6tKuE2sxvFHkvYFwSMVK0011hEEiojvejzpSaij86vYQomN_12au6eK-2MZ6Knr-Sax201y70w==
+  historian:
+      image: "factry/historian:latest"
+      hostname: "historian"
+      # depends_on:
+      #   postgres:
+      #     condition: service_healthy
+        # influxdb:
+        #   condition: service_started
+      environment:
+        AUTO_MIGRATE: "true"
+        DB_HOST: "postgres"
+        DB_NAME: "factry_historian"
+        DB_USER_NAME: "factry"
+        DB_PASSWORD: "password"
+      ports:
+        - "8000:8000"
+        - "8001:8001"
+      links:
+        - postgres
+        - influxdb
+        - grafana
+      volumes:
+        - "historian:/var/opt/factry"
+      restart: "unless-stopped"
+      networks:
+          - iot
+  postgres:
+    image: "postgres:17-alpine"
+    hostname: "postgres"
+    environment:
+      POSTGRES_DB: "factry_historian"
+      POSTGRES_USER: "factry"
+      POSTGRES_PASSWORD: "password"
+    volumes:
+      - "postgres:/var/lib/postgresql/data"
+    restart: "unless-stopped"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U factry -d factry_historian"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - iot
+
+
+  # mssql:
+  #     build:
+  #       context: ./docker
+  #     environment:
+  #       # - TZ=${TZ}
+  #       - "ACCEPT_EULA=Y"
+  #       - "MSSQL_SA_PASSWORD=P@ssw0rd"
+        
+  #       - "MSSQL_PID=Express"
+  #     ports:
+  #       - 1433:1433
+  #     volumes: 
+  #       - ./docker/data:/var/opt/mssql/data
+
+  #     networks:
+  #       - iot
+  telegraf:
+    image: telegraf
+    container_name: telegraf
+    restart: always
+    volumes:
+      - ./telegraf.conf:/etc/telegraf/telegraf.conf:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    depends_on:
+      - mosquitto
+      - influxdb
+    networks:
+      - iot
+  # channels:
+  #   image: intigration/channels:new
+  #   container_name: channels
+  #   restart: always
+  #   networks:
+  #     - iot
+  #   volumes:
+  #     - ./channels:/usr/src/app/server/logs
+  #   ports:
+  #     - "1881:1881"
+  # supervisor:
+  #   image: intigration/ai-dev:4
+  #   container_name: supervisor
+  #   restart: always
+  #   networks:
+  #     - iot
+  #   volumes:
+  #     - /var/run/docker.sock:/var/run/docker.sock
+  #   ports:
+  #     - "8081:8080"
+  grafana:
+    build:
+      context: ./grafana
+      dockerfile: Dockerfile
+    image: ghcr.io/volkovlabs/app:latest
+    entrypoint: /run.sh
+    ports:
+      - 3000:3000/tcp
+    environment:
+      - GF_INSTALL_PLUGINS=marcusolsson-static-datasource
+    volumes:
+      - ./grafana-provisioning:/etc/grafana/provisioning
+      - ./plugins:/var/lib/grafana/plugins
+    networks: 
+      - iot   
+  python:
+    build: ./core
+    # image: intigration/lds
+    container_name: python
+    volumes:
+      - ./core:/app/
+    command: ["python", "app.py"]  
+    ports:
+      - "5000:5000"  
+    networks: 
+      - iot   
+  backend:
+    build: ./backend
+    # image: intigration/lds
+    container_name: backend
+    volumes:
+      - ./backend:/app/
+    command: ["python", "app.py"]  
+    ports:
+      - "5000:5000"  
+    networks: 
+      - iot   
+  sua:
+    image: telegraf
+    container_name: sua
+    restart: always
+    volumes:
+      - ./channels/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    depends_on:
+      - mosquitto
+      - influxdb
+    networks:
+      - iot
+  opcua:
+    build: ./datasource
+    # image: intigration/python:3.9
+    container_name: opcua
+    command: ["npm", "start"] 
+    ports:
+      - "26543:26543"
+    networks: 
+      - iot 
+  zookeeper:
+    image: wurstmeister/zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    networks:
+      - iot
+    environment:
+      - ALLOW_ANONYMOUS_LOGIN=yes
+    volumes:
+      - zookeeper_data:/wurstmeister/zookeeper
+  kafka-0:
+    image: wurstmeister/kafka
+    container_name: kafka-0
+    expose:
+      - 9092
+    ports:
+      - "29092:29092"
+      - "9092:9092"
+    networks:
+      - iot
+    environment:
+      - ALLOW_PLAINTEXT_LISTENER=yes
+      - KAFKA_ADVERTISED_HOST_NAME= kafka-0
+      - KAFKA_ADVERTISED_PORT= 9092
+      - KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
+      - KAFKA_BROKER_ID=0
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+      - KAFKA_LISTENERS=INTERNAL://:9092,EXTERNAL://:29092
+      - KAFKA_ADVERTISED_LISTENERS=INTERNAL://kafka-0:9092,EXTERNAL://192.168.18.83:29092
+      - KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL
+    volumes:
+      - kafka_0_data:/wurstmeister/kafka
+    depends_on:
+      - zookeeper
+  # kafka-1:
+  #   image: wurstmeister/kafka
+  #   container_name: kafka-1
+  #   expose:
+  #     - 9092
+  #   ports:
+  #     - "29093:29093"
+  #     - "9093:9092"
+  #   networks:
+  #     - iot
+  #   environment:
+  #     - ALLOW_PLAINTEXT_LISTENER=yes
+  #     - KAFKA_ADVERTISED_HOST_NAME= kafka-1
+  #     - KAFKA_ADVERTISED_PORT= 9092
+  #     - KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
+  #     - KAFKA_BROKER_ID=1
+  #     - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+  #     - KAFKA_LISTENERS=INTERNAL://:9092,EXTERNAL://:29093
+  #     - KAFKA_ADVERTISED_LISTENERS=INTERNAL://kafka-1:9092,EXTERNAL://192.168.18.83:29093
+  #     - KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL
+  #   volumes:
+  #     - kafka_1_data:/wurstmeister/kafka
+  #   depends_on:
+  #     - zookeeper
+  # kafka-2:
+  #   image: wurstmeister/kafka
+  #   container_name: kafka-2
+  #   expose:
+  #     - 9092
+  #   ports:
+  #     - "29094:29094"
+  #     - "9094:9092"
+
+  #   networks:
+  #     - iot
+  #   environment:
+  #     - ALLOW_PLAINTEXT_LISTENER=yes
+  #     - KAFKA_ADVERTISED_HOST_NAME= kafka-2
+  #     - KAFKA_ADVERTISED_PORT= 9092
+  #     - KAFKA_ZOOKEEPER_CONNECT=zookeeper:2181
+  #     - KAFKA_BROKER_ID=2
+  #     - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT
+  #     - KAFKA_LISTENERS=INTERNAL://:9092,EXTERNAL://:29094
+  #     - KAFKA_ADVERTISED_LISTENERS=INTERNAL://kafka-2:9092,EXTERNAL://192.168.18.83:29094
+  #     - KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL
+  #   volumes:
+  #     - kafka_2_data:/wurstmeister/kafka
+  #   depends_on:
+  #     - zookeeper
+  kafka-ui:
+    image: provectuslabs/kafka-ui:master
+    container_name: kafka-ui
+    ports:
+      - "8080:8080"
+    networks:
+      - iot
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka-0:9092,kafka-1:9093,kafka-2:9094
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+volumes:
+  zookeeper_data:
+  kafka_0_data:
+  kafka_1_data:
+  kafka_2_data:
+  grafana-data:
+  influxdb-data:
+  influxdb-config:
+  postgres:
+  historian:
+
+networks:
+  iot:
